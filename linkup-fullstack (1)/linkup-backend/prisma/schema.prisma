@@ -1,0 +1,497 @@
+// ============================================================
+// LinkUp — Prisma schema
+// Postgres (Supabase). Auth identity lives in Supabase Auth
+// (auth.users); this `User` model mirrors it 1:1 via `id`
+// (the Supabase Auth UUID) and holds app-level data.
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ------------------------------------------------------------
+// USERS & PROFILES
+// ------------------------------------------------------------
+
+model User {
+  id            String    @id @db.Uuid // matches Supabase auth.users.id
+  email         String    @unique
+  emailVerified DateTime? @map("email_verified")
+  role          Role      @default(USER)
+  isActive      Boolean   @default(true) @map("is_active")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+  deletedAt     DateTime? @map("deleted_at")
+
+  profile              Profile?
+  chatSessions         ChatSession[]
+  communityMemberships CommunityMember[]
+  messages             Message[]
+  eventRegistrations   EventRegistration[]
+  savedReflections     SavedReflection[]
+  reflectionLikes      ReflectionLike[]
+  gameProgress         GameProgress[]
+  badges               UserBadge[]
+  notifications        Notification[]
+  prayerRequests       PrayerRequest[]
+  journalEntries       JournalEntry[]
+  sentFriendRequests   FriendRequest[]     @relation("SentFriendRequests")
+  receivedFriendRequests FriendRequest[]   @relation("ReceivedFriendRequests")
+  friendshipsA         Friendship[]        @relation("FriendshipUserA")
+  friendshipsB         Friendship[]        @relation("FriendshipUserB")
+  reportsFiled         Report[]            @relation("ReportsFiled")
+  reportsReceived      Report[]            @relation("ReportsReceived")
+  activityLogs         ActivityLog[]
+  adminRecord          Admin?
+
+  @@map("users")
+  @@index([email])
+}
+
+model Profile {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @unique @map("user_id") @db.Uuid
+  nickname    String
+  bio         String?
+  avatarUrl   String?  @map("avatar_url")
+  interests   String[] @default([])
+  moodStreak  Int      @default(0) @map("mood_streak")
+  lastCheckIn DateTime? @map("last_check_in")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("profiles")
+}
+
+enum Role {
+  USER
+  MODERATOR
+  ADMIN
+}
+
+model Admin {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @unique @map("user_id") @db.Uuid
+  grantedAt DateTime @default(now()) @map("granted_at")
+  grantedBy String?  @map("granted_by") @db.Uuid
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("admins")
+}
+
+// ------------------------------------------------------------
+// AI COMPANION (chat_sessions / messages reused for both
+// the AI companion and human-to-human community chat, via `type`)
+// ------------------------------------------------------------
+
+enum ChatSessionType {
+  AI_COMPANION
+  COMMUNITY_ROOM
+  DIRECT
+}
+
+model ChatSession {
+  id           String          @id @default(uuid()) @db.Uuid
+  userId       String          @map("user_id") @db.Uuid
+  type         ChatSessionType @default(AI_COMPANION)
+  communityId  String?         @map("community_id") @db.Uuid
+  title        String?
+  moodAtStart  String?         @map("mood_at_start")
+  createdAt    DateTime        @default(now()) @map("created_at")
+  updatedAt    DateTime        @updatedAt @map("updated_at")
+  archivedAt   DateTime?       @map("archived_at")
+
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  community Community?  @relation(fields: [communityId], references: [id], onDelete: SetNull)
+  messages  Message[]
+
+  @@map("chat_sessions")
+  @@index([userId, type])
+  @@index([communityId])
+}
+
+enum MessageRole {
+  USER
+  ASSISTANT
+  SYSTEM
+}
+
+model Message {
+  id            String      @id @default(uuid()) @db.Uuid
+  chatSessionId String      @map("chat_session_id") @db.Uuid
+  userId        String?     @map("user_id") @db.Uuid // null for AI messages
+  role          MessageRole @default(USER)
+  content       String
+  imageUrl      String?     @map("image_url")
+  replyToId     String?     @map("reply_to_id") @db.Uuid
+  editedAt      DateTime?   @map("edited_at")
+  deletedAt     DateTime?   @map("deleted_at")
+  createdAt     DateTime    @default(now()) @map("created_at")
+
+  chatSession ChatSession @relation(fields: [chatSessionId], references: [id], onDelete: Cascade)
+  user        User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  replyTo     Message?    @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies     Message[]   @relation("MessageReplies")
+  reactions   MessageReaction[]
+
+  @@map("messages")
+  @@index([chatSessionId, createdAt])
+  @@index([userId])
+}
+
+model MessageReaction {
+  id        String   @id @default(uuid()) @db.Uuid
+  messageId String   @map("message_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  emoji     String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@map("message_reactions")
+  @@unique([messageId, userId, emoji])
+}
+
+// ------------------------------------------------------------
+// COMMUNITIES (real-time rooms)
+// ------------------------------------------------------------
+
+model Community {
+  id          String   @id @default(uuid()) @db.Uuid
+  slug        String   @unique
+  name        String
+  icon        String?
+  description String?
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  members      CommunityMember[]
+  chatSessions ChatSession[]
+
+  @@map("communities")
+}
+
+model CommunityMember {
+  id          String   @id @default(uuid()) @db.Uuid
+  communityId String   @map("community_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  joinedAt    DateTime @default(now()) @map("joined_at")
+  leftAt      DateTime? @map("left_at")
+
+  community Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("community_members")
+  @@unique([communityId, userId])
+}
+
+// ------------------------------------------------------------
+// EVENTS
+// ------------------------------------------------------------
+
+model Event {
+  id          String    @id @default(uuid()) @db.Uuid
+  title       String
+  description String
+  location    String?
+  bannerUrl   String?   @map("banner_url")
+  startsAt    DateTime  @map("starts_at")
+  endsAt      DateTime? @map("ends_at")
+  capacity    Int?
+  isArchived  Boolean   @default(false) @map("is_archived")
+  createdBy   String?   @map("created_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  deletedAt   DateTime? @map("deleted_at")
+
+  registrations EventRegistration[]
+
+  @@map("events")
+  @@index([startsAt])
+}
+
+enum RegistrationStatus {
+  CONFIRMED
+  CANCELLED
+  WAITLISTED
+}
+
+model EventRegistration {
+  id           String             @id @default(uuid()) @db.Uuid
+  eventId      String             @map("event_id") @db.Uuid
+  userId       String             @map("user_id") @db.Uuid
+  status       RegistrationStatus @default(CONFIRMED)
+  reminderSent Boolean            @default(false) @map("reminder_sent")
+  registeredAt DateTime           @default(now()) @map("registered_at")
+  cancelledAt  DateTime?          @map("cancelled_at")
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("event_registrations")
+  @@unique([eventId, userId])
+}
+
+// ------------------------------------------------------------
+// DAILY REFLECTIONS
+// ------------------------------------------------------------
+
+model DailyReflection {
+  id          String    @id @default(uuid()) @db.Uuid
+  tag         String
+  content     String
+  scheduledAt DateTime  @map("scheduled_at")
+  publishedAt DateTime? @map("published_at")
+  createdBy   String?   @map("created_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  deletedAt   DateTime? @map("deleted_at")
+
+  savedBy SavedReflection[]
+  likes   ReflectionLike[]
+
+  @@map("daily_reflections")
+  @@index([scheduledAt])
+}
+
+model SavedReflection {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  reflectionId String   @map("reflection_id") @db.Uuid
+  savedAt      DateTime @default(now()) @map("saved_at")
+
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reflection DailyReflection @relation(fields: [reflectionId], references: [id], onDelete: Cascade)
+
+  @@map("saved_reflections")
+  @@unique([userId, reflectionId])
+}
+
+model ReflectionLike {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  reflectionId String   @map("reflection_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reflection DailyReflection @relation(fields: [reflectionId], references: [id], onDelete: Cascade)
+
+  @@map("reflection_likes")
+  @@unique([userId, reflectionId])
+}
+
+// ------------------------------------------------------------
+// GAMES
+// ------------------------------------------------------------
+
+model Game {
+  id          String   @id @default(uuid()) @db.Uuid
+  slug        String   @unique // e.g. "gratitude-challenge", "community-trivia"
+  name        String
+  description String?
+  isActive    Boolean  @default(true) @map("is_active")
+
+  progress GameProgress[]
+
+  @@map("games")
+}
+
+model GameProgress {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @map("user_id") @db.Uuid
+  gameId       String    @map("game_id") @db.Uuid
+  streak       Int       @default(0)
+  bestStreak   Int       @default(0) @map("best_streak")
+  totalPoints  Int       @default(0) @map("total_points")
+  lastPlayedAt DateTime? @map("last_played_at")
+  data         Json?     // free-form per-game state (journal drafts, quiz answers, etc.)
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  game Game @relation(fields: [gameId], references: [id], onDelete: Cascade)
+
+  @@map("game_progress")
+  @@unique([userId, gameId])
+}
+
+model Badge {
+  id          String @id @default(uuid()) @db.Uuid
+  slug        String @unique // e.g. "streak-7"
+  label       String
+  description String?
+  icon        String?
+
+  users UserBadge[]
+
+  @@map("badges")
+}
+
+model UserBadge {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  badgeId   String   @map("badge_id") @db.Uuid
+  earnedAt  DateTime @default(now()) @map("earned_at")
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  badge Badge @relation(fields: [badgeId], references: [id], onDelete: Cascade)
+
+  @@map("user_badges")
+  @@unique([userId, badgeId])
+}
+
+// ------------------------------------------------------------
+// NOTIFICATIONS
+// ------------------------------------------------------------
+
+enum NotificationType {
+  MESSAGE
+  REACTION
+  EVENT_REMINDER
+  BADGE_EARNED
+  FRIEND_REQUEST
+  SYSTEM
+}
+
+model Notification {
+  id        String           @id @default(uuid()) @db.Uuid
+  userId    String           @map("user_id") @db.Uuid
+  type      NotificationType
+  title     String
+  body      String?
+  link      String?
+  isRead    Boolean          @default(false) @map("is_read")
+  createdAt DateTime         @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notifications")
+  @@index([userId, isRead])
+}
+
+// ------------------------------------------------------------
+// PRAYER REQUESTS / JOURNAL
+// ------------------------------------------------------------
+
+model PrayerRequest {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  content     String
+  isAnonymous Boolean  @default(true) @map("is_anonymous")
+  isAnswered  Boolean  @default(false) @map("is_answered")
+  createdAt   DateTime @default(now()) @map("created_at")
+  deletedAt   DateTime? @map("deleted_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("prayer_requests")
+}
+
+model JournalEntry {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  content   String
+  mood      String?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("journal_entries")
+  @@index([userId, createdAt])
+}
+
+// ------------------------------------------------------------
+// FRIENDS
+// ------------------------------------------------------------
+
+enum FriendRequestStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+}
+
+model FriendRequest {
+  id          String               @id @default(uuid()) @db.Uuid
+  senderId    String               @map("sender_id") @db.Uuid
+  recipientId String               @map("recipient_id") @db.Uuid
+  status      FriendRequestStatus  @default(PENDING)
+  createdAt   DateTime             @default(now()) @map("created_at")
+  respondedAt DateTime?            @map("responded_at")
+
+  sender    User @relation("SentFriendRequests", fields: [senderId], references: [id], onDelete: Cascade)
+  recipient User @relation("ReceivedFriendRequests", fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@map("friend_requests")
+  @@unique([senderId, recipientId])
+}
+
+model Friendship {
+  id        String   @id @default(uuid()) @db.Uuid
+  userAId   String   @map("user_a_id") @db.Uuid
+  userBId   String   @map("user_b_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+
+  userA User @relation("FriendshipUserA", fields: [userAId], references: [id], onDelete: Cascade)
+  userB User @relation("FriendshipUserB", fields: [userBId], references: [id], onDelete: Cascade)
+
+  @@map("friendships")
+  @@unique([userAId, userBId])
+}
+
+// ------------------------------------------------------------
+// MODERATION
+// ------------------------------------------------------------
+
+enum ReportStatus {
+  OPEN
+  REVIEWING
+  RESOLVED
+  DISMISSED
+}
+
+model Report {
+  id           String       @id @default(uuid()) @db.Uuid
+  reporterId   String       @map("reporter_id") @db.Uuid
+  reportedId   String       @map("reported_id") @db.Uuid
+  messageId    String?      @map("message_id") @db.Uuid
+  reason       String
+  status       ReportStatus @default(OPEN)
+  resolvedBy   String?      @map("resolved_by") @db.Uuid
+  createdAt    DateTime     @default(now()) @map("created_at")
+  resolvedAt   DateTime?    @map("resolved_at")
+
+  reporter User @relation("ReportsFiled", fields: [reporterId], references: [id], onDelete: Cascade)
+  reported User @relation("ReportsReceived", fields: [reportedId], references: [id], onDelete: Cascade)
+
+  @@map("reports")
+  @@index([status])
+}
+
+// ------------------------------------------------------------
+// ACTIVITY LOGS
+// ------------------------------------------------------------
+
+model ActivityLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String?  @map("user_id") @db.Uuid
+  action    String
+  metadata  Json?
+  ipAddress String?  @map("ip_address")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@map("activity_logs")
+  @@index([userId, createdAt])
+  @@index([action])
+}
